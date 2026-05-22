@@ -1,0 +1,8 @@
+run_label,weight_family,weight_scale,reward_complaint_weight,reward_fairness_weight,reward_sla_weight,effective_weight_value,baseline_weight_value,note
+baseline_shared,baseline_shared,1.0,,,,,,Shared baseline reused across all weight families.
+complaint_x0_5,complaint,0.5,0.3,,,0.3,0.6,Vary complaint penalty weight only.
+fairness_x0_5,fairness,0.5,,0.075,,0.075,0.15,Vary fairness penalty weight only.
+sla_x0_5,sla,0.5,,,0.4,0.4,0.8,Vary SLA penalty weight only.
+complaint_x2_0,complaint,2.0,1.2,,,1.2,0.6,Vary complaint penalty weight only.
+fairness_x2_0,fairness,2.0,,0.3,,0.3,0.15,Vary fairness penalty weight only.
+sla_x2_0,sla,2.0,,,1.6,1.6,0.8,Vary SLA penalty weight only.

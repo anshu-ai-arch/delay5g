@@ -1,0 +1,5 @@
+ablation,reward_profile,reward_sla_weight_override,reward_complaint_weight_override,reward_fairness_weight_override,note
+full_reward,baseline,,,,Baseline reward with all default components enabled.
+no_fairness_penalty,baseline,,,0.0,Fairness penalty removed while keeping the rest unchanged.
+no_delayed_complaint_penalty,baseline,,0.0,,Delayed complaint penalty removed from the proxy reward.
+no_sla_penalty,baseline,0.0,,,Immediate SLA penalty removed from the proxy reward.

@@ -1,0 +1,4 @@
+tau,critical_delay,peak_aci_delay,peak_aci_value,recovery_after_critical,recovery_delay,min_post_critical_aci
+0.4,10.0,10.0,0.40622788667678833,True,14.0,0.22301192432641984
+0.5,,10.0,0.40622788667678833,False,,
+0.6,,10.0,0.40622788667678833,False,,

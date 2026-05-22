@@ -15,10 +15,11 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from training.delay_sweep_ppo import evaluate_single_delay, train_single_delay
 from training.evaluate_ppo import evaluate_episode, make_agent
+from delay5g.utils.config import REWARD_PROFILES
 from delay5g.utils.metrics import compute_aci_series, find_critical_delay_threshold
 
 
-DEFAULT_DELAYS = [0, 2, 5, 10, 20]
+DEFAULT_DELAYS = [0, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 20]
 DEFAULT_BASELINES = ["random", "rule_based", "greedy_qos"]
 DEFAULT_RESULTS_DIR = PROJECT_ROOT / "results"
 DEFAULT_MODELS_DIR = PROJECT_ROOT / "models"
@@ -40,13 +41,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--timesteps",
         type=int,
-        default=50_000,
+        default=30_000,
         help="PPO training timesteps per delay and seed.",
     )
     parser.add_argument(
         "--episodes",
         type=int,
-        default=20,
+        default=50,
         help="Evaluation episodes per seed.",
     )
     parser.add_argument(
@@ -70,6 +71,37 @@ def parse_args() -> argparse.Namespace:
             "full experiments."
         ),
     )
+    parser.add_argument(
+        "--reward-profile",
+        type=str,
+        default="baseline",
+        choices=REWARD_PROFILES,
+        help="Named reward profile for all evaluated agents.",
+    )
+    parser.add_argument(
+        "--reward-satisfaction-weight",
+        type=float,
+        default=None,
+        help="Optional override for the satisfaction reward weight.",
+    )
+    parser.add_argument(
+        "--reward-sla-weight",
+        type=float,
+        default=None,
+        help="Optional override for the SLA penalty weight.",
+    )
+    parser.add_argument(
+        "--reward-complaint-weight",
+        type=float,
+        default=None,
+        help="Optional override for the delayed complaint penalty weight.",
+    )
+    parser.add_argument(
+        "--reward-fairness-weight",
+        type=float,
+        default=None,
+        help="Optional override for the fairness penalty weight.",
+    )
     return parser.parse_args()
 
 
@@ -79,6 +111,12 @@ def evaluate_baseline_seed(
     episodes: int,
     seed: int,
     seed_run: int,
+    *,
+    reward_profile: str,
+    reward_satisfaction_weight: float | None,
+    reward_sla_weight: float | None,
+    reward_complaint_weight: float | None,
+    reward_fairness_weight: float | None,
 ) -> pd.DataFrame:
     """Evaluate one baseline agent for one delay/seed pair."""
 
@@ -98,6 +136,11 @@ def evaluate_baseline_seed(
             delay=delay,
             seed=episode_seed,
             episode_id=episode_id,
+            reward_profile=reward_profile,
+            reward_satisfaction_weight=reward_satisfaction_weight,
+            reward_sla_weight=reward_sla_weight,
+            reward_complaint_weight=reward_complaint_weight,
+            reward_fairness_weight=reward_fairness_weight,
         )
         episode_rows.append(episode_row)
 
@@ -177,6 +220,11 @@ def main() -> None:
                 timesteps=args.timesteps,
                 seed=run_seed,
                 model_path=model_path,
+                reward_profile=args.reward_profile,
+                reward_satisfaction_weight=args.reward_satisfaction_weight,
+                reward_sla_weight=args.reward_sla_weight,
+                reward_complaint_weight=args.reward_complaint_weight,
+                reward_fairness_weight=args.reward_fairness_weight,
             )
             ppo_episode_df, _ = evaluate_single_delay(
                 delay=delay,
@@ -184,6 +232,11 @@ def main() -> None:
                 episodes=args.episodes,
                 seed=run_seed,
                 seed_run=seed_run,
+                reward_profile=args.reward_profile,
+                reward_satisfaction_weight=args.reward_satisfaction_weight,
+                reward_sla_weight=args.reward_sla_weight,
+                reward_complaint_weight=args.reward_complaint_weight,
+                reward_fairness_weight=args.reward_fairness_weight,
             )
             all_episode_frames.append(ppo_episode_df)
 
@@ -194,6 +247,11 @@ def main() -> None:
                     episodes=args.episodes,
                     seed=run_seed,
                     seed_run=seed_run,
+                    reward_profile=args.reward_profile,
+                    reward_satisfaction_weight=args.reward_satisfaction_weight,
+                    reward_sla_weight=args.reward_sla_weight,
+                    reward_complaint_weight=args.reward_complaint_weight,
+                    reward_fairness_weight=args.reward_fairness_weight,
                 )
                 all_episode_frames.append(baseline_episode_df)
 

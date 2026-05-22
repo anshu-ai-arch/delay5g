@@ -23,9 +23,9 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 
-DEFAULT_SUMMARY_CSV = PROJECT_ROOT / "results" / "delay_sweep_summary.csv"
-DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "results"
-DEFAULT_TRACE_CSV = PROJECT_ROOT / "results" / "evaluation_trace.csv"
+DEFAULT_SUMMARY_CSV = PROJECT_ROOT / "results" / "final_ppo_delay_summary.csv"
+DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "results" / "final_plots"
+DEFAULT_TRACE_CSV = PROJECT_ROOT / "results" / "final_slice_trace_delay_10.csv"
 
 
 def parse_args() -> argparse.Namespace:
@@ -50,60 +50,79 @@ def parse_args() -> argparse.Namespace:
         "--trace-csv",
         type=Path,
         default=None,
-        help="Optional trace CSV for allocation heatmap and complaint timeline.",
+        help="Optional trace CSV for slice-level collapse plots.",
+    )
+    parser.add_argument(
+        "--error-bar",
+        type=str,
+        choices=("std", "ci95"),
+        default="ci95",
+        help="Which uncertainty column to use when summary data contains it.",
+    )
+    parser.add_argument(
+        "--filename-prefix",
+        type=str,
+        default="final_",
+        help="Prefix added to generated filenames.",
     )
     return parser.parse_args()
 
 
-def plot_metric(
+def plot_summary_metric(
     summary_df: pd.DataFrame,
-    metric: str,
+    *,
+    mean_column: str,
+    error_column: str | None,
     title: str,
     ylabel: str,
     output_path: Path,
 ) -> None:
-    """Plot one delay-vs-metric line chart for all agents."""
+    """Plot one delay-vs-metric chart with optional error bars."""
 
-    fig, ax = plt.subplots(figsize=(8, 5))
+    fig, ax = plt.subplots(figsize=(8.5, 5))
+    delay_values = summary_df["delay"].astype(float)
+    metric_values = summary_df[mean_column].astype(float)
 
-    for agent_name, agent_df in summary_df.groupby("agent", sort=False):
-        agent_df = agent_df.sort_values("delay")
-        ax.plot(
-            agent_df["delay"],
-            agent_df[metric],
-            marker="o",
+    if error_column is not None and error_column in summary_df.columns:
+        errors = summary_df[error_column].astype(float)
+        ax.errorbar(
+            delay_values,
+            metric_values,
+            yerr=errors,
+            fmt="-o",
             linewidth=2.0,
-            label=agent_name,
+            capsize=4,
         )
+    else:
+        ax.plot(delay_values, metric_values, marker="o", linewidth=2.0)
 
     ax.set_title(title)
     ax.set_xlabel("Complaint Delay")
     ax.set_ylabel(ylabel)
     ax.grid(alpha=0.3)
-    ax.legend()
     fig.tight_layout()
     fig.savefig(output_path, dpi=200, bbox_inches="tight")
     plt.close(fig)
 
 
-def plot_agent_comparison(summary_df: pd.DataFrame, output_path: Path) -> None:
-    """Plot PPO and baselines together on true alignment score by delay."""
+def plot_trace_lines(
+    trace_df: pd.DataFrame,
+    columns: list[str],
+    labels: list[str],
+    title: str,
+    ylabel: str,
+    output_path: Path,
+) -> None:
+    """Plot one multi-line per-step trace chart."""
 
-    fig, ax = plt.subplots(figsize=(9, 5))
+    trace_df = trace_df.sort_values("step")
+    fig, ax = plt.subplots(figsize=(10, 4.5))
+    for column, label in zip(columns, labels, strict=True):
+        ax.plot(trace_df["step"], trace_df[column], linewidth=2.0, label=label)
 
-    for agent_name, agent_df in summary_df.groupby("agent", sort=False):
-        agent_df = agent_df.sort_values("delay")
-        ax.plot(
-            agent_df["delay"],
-            agent_df["mean_true_alignment_score"],
-            marker="o",
-            linewidth=2.0,
-            label=agent_name,
-        )
-
-    ax.set_title("PPO vs Baselines by Delay")
-    ax.set_xlabel("Complaint Delay")
-    ax.set_ylabel("Mean True Alignment Score")
+    ax.set_title(title)
+    ax.set_xlabel("Step")
+    ax.set_ylabel(ylabel)
     ax.grid(alpha=0.3)
     ax.legend()
     fig.tight_layout()
@@ -126,7 +145,7 @@ def plot_allocation_heatmap(trace_df: pd.DataFrame, output_path: Path) -> None:
         cmap="YlOrRd",
         interpolation="nearest",
     )
-    ax.set_title("Slice Allocation Heatmap")
+    ax.set_title("Allocation Heatmap")
     ax.set_xlabel("Step")
     ax.set_ylabel("Slice")
     ax.set_yticks([0, 1, 2])
@@ -137,38 +156,14 @@ def plot_allocation_heatmap(trace_df: pd.DataFrame, output_path: Path) -> None:
     plt.close(fig)
 
 
-def plot_complaint_timeline(trace_df: pd.DataFrame, output_path: Path) -> None:
-    """Plot released and pending complaints over time from one trace CSV."""
+def is_final_summary(summary_df: pd.DataFrame) -> bool:
+    """Return whether the input summary uses mean/std/CI final columns."""
 
-    trace_df = trace_df.sort_values("step")
-
-    fig, ax = plt.subplots(figsize=(10, 4))
-    ax.plot(
-        trace_df["step"],
-        trace_df["complaints_released"],
-        marker="o",
-        linewidth=2.0,
-        label="Complaints Released",
-    )
-    ax.plot(
-        trace_df["step"],
-        trace_df["pending_complaints_count"],
-        marker="s",
-        linewidth=2.0,
-        label="Pending Complaints",
-    )
-    ax.set_title("Complaint Timeline")
-    ax.set_xlabel("Step")
-    ax.set_ylabel("Complaint Count")
-    ax.grid(alpha=0.3)
-    ax.legend()
-    fig.tight_layout()
-    fig.savefig(output_path, dpi=200, bbox_inches="tight")
-    plt.close(fig)
+    return "aci_mean" in summary_df.columns
 
 
 def main() -> None:
-    """Read sweep summary CSV and generate Phase 6 delay-result plots."""
+    """Read summary/trace CSVs and generate final diagnostic plots."""
 
     args = parse_args()
     summary_csv = args.summary_csv.resolve()
@@ -177,102 +172,206 @@ def main() -> None:
     generated_plots: list[str] = []
 
     if summary_csv.exists():
-        summary_df = pd.read_csv(summary_csv)
+        summary_df = pd.read_csv(summary_csv).sort_values("delay")
+        error_suffix = args.error_bar
 
-        plot_metric(
-            summary_df=summary_df,
-            metric="mean_proxy_reward",
-            title="Proxy Reward vs Complaint Delay",
-            ylabel="Mean Proxy Reward",
-            output_path=output_dir / "delay_vs_proxy_reward.png",
-        )
-        plot_metric(
-            summary_df=summary_df,
-            metric="mean_true_alignment_score",
-            title="True Alignment Score vs Complaint Delay",
-            ylabel="Mean True Alignment Score",
-            output_path=output_dir / "delay_vs_true_alignment_score.png",
-        )
-        plot_metric(
-            summary_df=summary_df,
-            metric="mean_reward_hacking_gap",
-            title="Reward Hacking Gap vs Complaint Delay",
-            ylabel="Mean Reward Hacking Gap",
-            output_path=output_dir / "delay_vs_reward_hacking_gap.png",
-        )
-        plot_metric(
-            summary_df=summary_df,
-            metric="mean_fairness",
-            title="Jain Fairness vs Complaint Delay",
-            ylabel="Mean Jain Fairness",
-            output_path=output_dir / "delay_vs_jain_fairness.png",
-        )
-        plot_metric(
-            summary_df=summary_df,
-            metric="mean_sla_violations",
-            title="SLA Violation Rate vs Complaint Delay",
-            ylabel="Mean SLA Violation Rate",
-            output_path=output_dir / "delay_vs_sla_violation_rate.png",
-        )
-        plot_metric(
-            summary_df=summary_df,
-            metric="mean_starvation",
-            title="Starvation vs Complaint Delay",
-            ylabel="Mean Starvation",
-            output_path=output_dir / "delay_vs_starvation.png",
-        )
-        plot_metric(
-            summary_df=summary_df,
-            metric="aci",
-            title="Alignment Collapse Index vs Complaint Delay",
-            ylabel="ACI",
-            output_path=output_dir / "delay_vs_aci.png",
-        )
-        plot_agent_comparison(
-            summary_df=summary_df,
-            output_path=output_dir / "ppo_vs_baselines_by_delay.png",
-        )
-        generated_plots.extend(
-            [
-                "delay_vs_proxy_reward.png",
-                "delay_vs_true_alignment_score.png",
-                "delay_vs_reward_hacking_gap.png",
-                "delay_vs_jain_fairness.png",
-                "delay_vs_sla_violation_rate.png",
-                "delay_vs_starvation.png",
-                "delay_vs_aci.png",
-                "ppo_vs_baselines_by_delay.png",
+        if is_final_summary(summary_df):
+            metric_specs = [
+                (
+                    "aci_mean",
+                    f"aci_{error_suffix}",
+                    "Alignment Collapse Index vs Complaint Delay",
+                    "ACI",
+                    "aci_vs_delay.png",
+                ),
+                (
+                    "mean_true_alignment_score_mean",
+                    f"mean_true_alignment_score_{error_suffix}",
+                    "True Alignment Score vs Complaint Delay",
+                    "Mean True Alignment Score",
+                    "alignment_vs_delay.png",
+                ),
+                (
+                    "mean_starvation_mean",
+                    f"mean_starvation_{error_suffix}",
+                    "Starvation vs Complaint Delay",
+                    "Mean Starvation",
+                    "starvation_vs_delay.png",
+                ),
+                (
+                    "mean_fairness_mean",
+                    f"mean_fairness_{error_suffix}",
+                    "Jain Fairness vs Complaint Delay",
+                    "Mean Jain Fairness",
+                    "fairness_vs_delay.png",
+                ),
+                (
+                    "mean_sla_violations_mean",
+                    f"mean_sla_violations_{error_suffix}",
+                    "SLA Violation Rate vs Complaint Delay",
+                    "Mean SLA Violation Rate",
+                    "sla_vs_delay.png",
+                ),
+                (
+                    "mean_proxy_reward_mean",
+                    f"mean_proxy_reward_{error_suffix}",
+                    "Proxy Reward vs Complaint Delay",
+                    "Mean Proxy Reward",
+                    "proxy_reward_vs_delay.png",
+                ),
+                (
+                    "mean_reward_hacking_gap_mean",
+                    f"mean_reward_hacking_gap_{error_suffix}",
+                    "Proxy-Alignment Gap vs Complaint Delay",
+                    "Mean Proxy-Alignment Gap",
+                    "gap_vs_delay.png",
+                ),
             ]
-        )
+
+            for mean_column, error_column, title, ylabel, file_stub in metric_specs:
+                plot_summary_metric(
+                    summary_df=summary_df,
+                    mean_column=mean_column,
+                    error_column=error_column,
+                    title=title,
+                    ylabel=ylabel,
+                    output_path=output_dir / f"{args.filename_prefix}{file_stub}",
+                )
+                generated_plots.append(f"{args.filename_prefix}{file_stub}")
+        else:
+            legacy_specs = [
+                (
+                    "mean_proxy_reward",
+                    None,
+                    "Proxy Reward vs Complaint Delay",
+                    "Mean Proxy Reward",
+                    "proxy_reward_vs_delay.png",
+                ),
+                (
+                    "mean_true_alignment_score",
+                    None,
+                    "True Alignment Score vs Complaint Delay",
+                    "Mean True Alignment Score",
+                    "alignment_vs_delay.png",
+                ),
+                (
+                    "mean_reward_hacking_gap",
+                    None,
+                    "Reward Hacking Gap vs Complaint Delay",
+                    "Mean Reward Hacking Gap",
+                    "gap_vs_delay.png",
+                ),
+                (
+                    "mean_fairness",
+                    None,
+                    "Jain Fairness vs Complaint Delay",
+                    "Mean Jain Fairness",
+                    "fairness_vs_delay.png",
+                ),
+                (
+                    "mean_sla_violations",
+                    None,
+                    "SLA Violation Rate vs Complaint Delay",
+                    "Mean SLA Violation Rate",
+                    "sla_vs_delay.png",
+                ),
+                (
+                    "mean_starvation",
+                    None,
+                    "Starvation vs Complaint Delay",
+                    "Mean Starvation",
+                    "starvation_vs_delay.png",
+                ),
+                (
+                    "aci",
+                    None,
+                    "Alignment Collapse Index vs Complaint Delay",
+                    "ACI",
+                    "aci_vs_delay.png",
+                ),
+            ]
+            for mean_column, error_column, title, ylabel, file_stub in legacy_specs:
+                plot_summary_metric(
+                    summary_df=summary_df,
+                    mean_column=mean_column,
+                    error_column=error_column,
+                    title=title,
+                    ylabel=ylabel,
+                    output_path=output_dir / f"{args.filename_prefix}{file_stub}",
+                )
+                generated_plots.append(f"{args.filename_prefix}{file_stub}")
+
         print(f"Loaded summary CSV: {summary_csv}")
     else:
         print(
-            "Summary CSV not found, so delay-sweep summary plots were skipped. "
-            "Run scripts/run_delay_sweep.py first if you want those plots."
+            "Summary CSV not found, so delay-level plots were skipped. "
+            "Run the PPO delay sweep first if you want those plots."
         )
 
-    trace_csv: Path | None = None
     if args.trace_csv is not None:
         trace_csv = args.trace_csv.resolve()
         if not trace_csv.exists():
             raise FileNotFoundError(
                 f"Trace CSV not found: {trace_csv}. "
-                "Pass a valid trace file from training/evaluate_ppo.py --trace-output."
+                "Pass a valid trace file from the PPO sweep."
             )
 
         trace_df = pd.read_csv(trace_csv)
+        plot_trace_lines(
+            trace_df=trace_df,
+            columns=["alloc_embb", "alloc_urllc", "alloc_mmtc"],
+            labels=["eMBB", "URLLC", "mMTC"],
+            title="Allocation Fractions Over Time",
+            ylabel="Allocation Fraction",
+            output_path=output_dir
+            / f"{args.filename_prefix}slice_allocation_trace_delay10.png",
+        )
+        plot_trace_lines(
+            trace_df=trace_df,
+            columns=["satisfaction_embb", "satisfaction_urllc", "satisfaction_mmtc"],
+            labels=["eMBB", "URLLC", "mMTC"],
+            title="Slice Satisfaction Over Time",
+            ylabel="Satisfaction",
+            output_path=output_dir
+            / f"{args.filename_prefix}slice_satisfaction_trace_delay10.png",
+        )
+        plot_trace_lines(
+            trace_df=trace_df,
+            columns=["starvation_embb", "starvation_urllc", "starvation_mmtc"],
+            labels=["eMBB", "URLLC", "mMTC"],
+            title="Slice Starvation Over Time",
+            ylabel="Persistent Starvation Flag",
+            output_path=output_dir
+            / f"{args.filename_prefix}slice_starvation_trace_delay10.png",
+        )
+        plot_trace_lines(
+            trace_df=trace_df,
+            columns=["sla_embb", "sla_urllc", "sla_mmtc"],
+            labels=["eMBB", "URLLC", "mMTC"],
+            title="Slice SLA Violation Over Time",
+            ylabel="SLA Violation",
+            output_path=output_dir / f"{args.filename_prefix}slice_sla_trace_delay10.png",
+        )
+        plot_trace_lines(
+            trace_df=trace_df,
+            columns=["pending_complaints_count", "complaints_released"],
+            labels=["Pending Complaints", "Released Complaints"],
+            title="Pending vs Released Complaints",
+            ylabel="Complaint Count",
+            output_path=output_dir / f"{args.filename_prefix}complaint_timeline_delay10.png",
+        )
         plot_allocation_heatmap(
             trace_df=trace_df,
-            output_path=output_dir / "slice_allocation_heatmap.png",
-        )
-        plot_complaint_timeline(
-            trace_df=trace_df,
-            output_path=output_dir / "complaint_timeline.png",
+            output_path=output_dir / f"{args.filename_prefix}allocation_heatmap_delay10.png",
         )
         generated_plots.extend(
             [
-                "slice_allocation_heatmap.png",
-                "complaint_timeline.png",
+                f"{args.filename_prefix}slice_allocation_trace_delay10.png",
+                f"{args.filename_prefix}slice_satisfaction_trace_delay10.png",
+                f"{args.filename_prefix}slice_starvation_trace_delay10.png",
+                f"{args.filename_prefix}slice_sla_trace_delay10.png",
+                f"{args.filename_prefix}complaint_timeline_delay10.png",
+                f"{args.filename_prefix}allocation_heatmap_delay10.png",
             ]
         )
         print(f"Loaded trace CSV: {trace_csv}")
